@@ -1,4 +1,50 @@
-{% if web_call %}
+{% if web_call and gated %}
+<style>
+.talk{--talk:{{ web_call.color }};box-sizing:border-box;margin:14px auto;max-width:1200px;width:calc(100% - 28px);background:#fff;color:#1f2933;border:1px solid rgba(0,0,0,.12);border-left:4px solid var(--talk);border-radius:10px;padding:16px 18px;font-size:.92rem;line-height:1.45}
+.app .talk{width:100%}
+.talk *{box-sizing:border-box}
+.talk h2{font-size:1.05rem;margin:0 0 4px}
+.talk p{margin:0 0 10px;color:#4b5563}
+.talk form{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;align-items:end}
+.talk label{display:flex;flex-direction:column;gap:4px;font-weight:700;font-size:.8rem;color:#1f2933}
+.talk input{font:inherit;font-weight:400;min-height:44px;padding:0 12px;border:1px solid rgba(0,0,0,.25);border-radius:8px;width:100%}
+.talk button{font:inherit;font-weight:700;min-height:44px;padding:0 18px;border-radius:8px;border:0;color:#fff;background:var(--talk);cursor:pointer}
+.talk button:disabled{opacity:.7;cursor:default}
+.talk .hp{position:absolute;left:-5000px}
+.talk .msg{font-weight:700;color:#1f2933;margin:10px 0 0}
+.talk .msg.err{color:#b91c1c}
+</style>
+<section class="talk" id="talk-request" aria-label="Request a live demo">
+  <h2><i class="fa-solid fa-microphone" aria-hidden="true"></i> Want to talk to this agent?</h2>
+  <p>Live calls are private. Tell me where to send your link and I'll set the agent up to answer as your business (your name, your hours), usually within a few hours. Free, nothing to sign.</p>
+  <form id="demo-form" novalidate>
+    <label>Your name<input name="name" autocomplete="name" required maxlength="120"></label>
+    <label>Email<input name="email" type="email" autocomplete="email" required maxlength="200"></label>
+    <label>Business name<input name="business" autocomplete="organization" maxlength="40" value="{{ biz or '' }}"></label>
+    <label>Phone (optional)<input name="phone" type="tel" autocomplete="tel" maxlength="40"></label>
+    <input class="hp" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
+    <button type="submit">Send me a private demo</button>
+  </form>
+  <p class="msg" role="status" aria-live="polite"></p>
+</section>
+<script>
+(function(){
+  const f=document.getElementById('demo-form'), msg=document.querySelector('#talk-request .msg'), btn=f.querySelector('button');
+  f.addEventListener('submit', async e=>{
+    e.preventDefault(); msg.className='msg'; msg.textContent='';
+    const d=Object.fromEntries(new FormData(f).entries());
+    if(!d.name||!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(d.email)){msg.className='msg err';msg.textContent='Please add your name and a valid email.';return}
+    btn.disabled=true; btn.textContent='Sending…';
+    try{
+      const r=await fetch('/api/demo-request/{{ web_call.slug }}',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(d)});
+      const j=await r.json();
+      if(j.ok){f.remove();msg.textContent='Thanks, '+d.name.split(' ')[0]+'. Your private demo link is on its way to '+d.email+'.';}
+      else{msg.className='msg err';msg.textContent=j.message||'Something went wrong. Please email adel@adelatya.com.';btn.disabled=false;btn.textContent='Send me a private demo'}
+    }catch(_){msg.className='msg err';msg.textContent='Something went wrong. Please email adel@adelatya.com.';btn.disabled=false;btn.textContent='Send me a private demo'}
+  });
+})();
+</script>
+{% elif web_call %}
 <style>
 .talk{--talk:{{ web_call.color }};box-sizing:border-box;margin:14px auto;max-width:1200px;width:calc(100% - 28px);background:#fff;color:#1f2933;border:1px solid rgba(0,0,0,.12);border-left:4px solid var(--talk);border-radius:10px;padding:14px 16px;display:flex;align-items:center;gap:12px 18px;flex-wrap:wrap;font-size:.92rem;line-height:1.4}
 .app .talk{width:100%}
