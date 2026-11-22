@@ -9,6 +9,12 @@ from fastapi.testclient import TestClient
 
 from app import agents, main, web_call
 
+
+@pytest.fixture(autouse=True)
+def _invited_visitor(monkeypatch):
+    """These tests cover the live call itself, as an invited visitor sees it (tests/test_demo_gate.py covers the gate)."""
+    monkeypatch.setenv("DEMO_GATE", "off")
+
 KEY = "key_test_SECRET_do_not_leak"
 IDS = {s: f"agent_{s}" for s in web_call.CALL_COLORS}
 TOKEN = {"call_id": "call_1", "access_token": "tok_1", "transport": "gateway",

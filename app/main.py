@@ -17,7 +17,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
 
-from app import db, scheduling, web_call
+from app import db, demo_gate, scheduling, web_call
 
 log = logging.getLogger("voicedesk")
 from app.agents import AGENTS, AGENTS_BY_ID, agent_name
@@ -269,15 +269,39 @@ def agent_view(aid: str, request: Request):
         return RedirectResponse("/")
     tpl = AGENTS_BY_ID[aid].get("template", "agent.html")
     biz = web_call.clean_biz(request.query_params.get("biz")) if aid in web_call.BIZ_ALIASES else None
+    gated = not demo_gate.allowed(request)  # live calls only for people Adel invited
     resp = templates.TemplateResponse(request, tpl, {
         "agent": AGENTS_BY_ID[aid], "stats": db.stats(aid),
         "records": _visible(request, aid), "web_call": web_call.page_config(aid),
-        "biz": biz,
+        "biz": biz, "gated": gated,
     })
-    if not biz:
-        return resp
-    # personalised demo: show their name everywhere the made-up business appears on the page
-    return HTMLResponse(web_call.swap_names(aid, resp.body.decode(), biz))
+    if biz:
+        # personalised demo: show their name everywhere the made-up business appears on the page
+        resp = HTMLResponse(web_call.swap_names(aid, resp.body.decode(), biz))
+    invite = request.query_params.get("invite")
+    if demo_gate.valid(invite):
+        resp.set_cookie(demo_gate.COOKIE, invite, max_age=demo_gate.COOKIE_DAYS * 86400,
+                        httponly=True, secure=True, samesite="lax")
+    return resp
+
+
+@app.post("/api/demo-request/{slug}")
+async def demo_request(slug: str, request: Request):
+    """Someone on a gated demo page asks to try it: email Adel a ready-made private link."""
+    if slug not in AGENTS_BY_ID:
+        return JSONResponse({"ok": False, "message": "Unknown demo."}, status_code=404)
+    if not web_call.same_origin(request.headers):
+        return JSONResponse({"ok": False, "message": "Please use the form on the demo page."}, status_code=403)
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    if data.get("website"):  # honeypot: bots fill it; pretend success
+        return {"ok": True}
+    if not demo_gate.rate_ok(web_call.client_ip(request)):
+        return JSONResponse({"ok": False, "message": "Too many requests. Please email adel@adelatya.com."}, status_code=429)
+    ok, err = demo_gate.forward(slug, agent_name(slug), data)
+    return {"ok": True} if ok else JSONResponse({"ok": False, "message": err}, status_code=400)
 
 
 @app.get("/api/board/{agent}")
@@ -307,6 +331,10 @@ def create_web_call(slug: str, request: Request):
     """Mint a token for one browser voice call. Same-origin only, rate limited, never returns the key."""
     if not web_call.same_origin(request.headers):
         return JSONResponse({"ok": False, "reason": "forbidden", "message": "Calls can only start from the demo page."},
+                            status_code=403)
+    if not demo_gate.allowed(request):
+        return JSONResponse({"ok": False, "reason": "invite_required",
+                             "message": "Live calls are by invitation. Use the form on this page to request one."},
                             status_code=403)
     biz = web_call.clean_biz(request.query_params.get("biz"))
     status, body = web_call.start(slug, web_call.client_ip(request), biz)
