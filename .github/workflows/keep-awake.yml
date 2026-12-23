@@ -11,4 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - run: curl -fsS --max-time 90 --retry 2 https://voicedesk-h31g.onrender.com/health
+      # Any answer below 500 means the service is awake. A 429 (rate limit) is an answer too, so it doesn't fail the run.
+      - run: |
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 90 --retry 2 https://voicedesk-h31g.onrender.com/health || echo 000)
+          echo "health: $code"
+          [ "$code" != "000" ] && [ "$code" -lt 500 ]
