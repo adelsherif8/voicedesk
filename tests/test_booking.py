@@ -113,3 +113,49 @@ def test_a_call_still_in_progress_is_left_for_the_next_pass(client, monkeypatch)
     listing = {"items": [{"call_id": "live", "call_status": "ongoing", "tool_calls": [{"name": "book_appointment"}]}]}
     seen = _fake_retell(monkeypatch, listing, {})
     assert main.replay_from_retell() == 0 and not any("get-call" in p for p in seen)
+
+
+def test_an_empty_tool_call_is_never_reported_as_saved(client):
+    before = db.count("dental")
+    for args in ({}, "not json", {"name": " ", "intent": ""}, {"outcome": "booked"}):
+        r = retell_post(client, "/retell/dental", {"name": "book_patient", "args": args,
+                                                   "call": {"from_number": "+15550001234"}})
+        assert r.status_code == 200 and r.json()["result"].startswith("Not saved")
+    assert db.count("dental") == before
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("book_appointment", {"name": "Ana", "intent": "Leak", "day": "tomorrow", "window": "8-10am"}),
+    ("book_patient", {"name": "Ana", "intent": "Cleaning", "appointment": "Tue 9:00"}),
+    ("transfer_to_human", {"name": "Ana", "intent": "Burst pipe"})])
+def test_when_saving_fails_the_agent_is_told_not_to_confirm(client, monkeypatch, tool, args):
+    def down(*a, **k):
+        raise TimeoutError("database is down")
+    monkeypatch.setattr(db, "add", down)
+    r = retell_post(client, "/retell/recovery", {"name": tool, "args": args, "call": {"call_id": "c9"}})
+    assert r.status_code == 200
+    assert r.json()["result"].startswith("Not saved") and "Do not tell the caller it is booked" in r.json()["result"]
+
+
+def test_vapi_bookings_are_checked_against_the_board_too(client, monkeypatch):
+    monkeypatch.setenv("VAPI_WEBHOOK_SECRET", "vapi-secret")
+
+    def vapi(name, args):
+        body = {"message": {"toolCalls": [{"id": "t1", "function": {"name": name, "arguments": args}}]}}
+        r = client.post("/vapi/recovery", json=body, headers={"X-Vapi-Secret": "vapi-secret"})
+        assert r.json()["results"][0]["toolCallId"] == "t1"
+        return r.json()["results"][0]["result"]
+    ok = {"name": "Ana", "intent": "Leak", "day": "tomorrow", "window": "8-10am"}
+    assert vapi("book_appointment", ok).startswith("Booked")
+    assert vapi("book_appointment", {**ok, "window": "3am"}).startswith("Not booked")
+    assert vapi("save_lead", "{broken").startswith("Not saved")
+    assert vapi("save_lead", {"name": "Ana", "intent": "Quote"}).startswith("Saved")
+
+
+def test_a_booking_without_a_day_and_time_is_refused(client):
+    args = {"name": "Ana", "intent": "Cleaning", "outcome": "new patient booked"}
+    before = db.count("dental")
+    assert main.handle_tool("dental", "book_patient", args).startswith("Not booked")
+    assert db.count("dental") == before
+    assert main.handle_tool("dental", "book_patient", {**args, "appointment": "Tue 9:00"}).startswith("Saved")
+    assert main.handle_tool("dental", "book_patient", {**args, "outcome": "cancelled"}).startswith("Saved")

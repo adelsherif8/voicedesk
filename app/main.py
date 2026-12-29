@@ -113,8 +113,29 @@ _SAVE_TOOLS = {"save_lead", "log_outcome", "book_patient", "save_order", "log_ti
                "book_appointment", "transfer_to_human"}
 
 
+NOT_SAVED = ("Not saved: the system did not record this. Do not tell the caller it is booked, ordered or saved. "
+             "Apologise, say the team will have to confirm it, and offer to connect them to a person.")
+NO_DETAILS = ("Not saved: no details came through. Do not tell the caller it is booked, ordered or saved. "
+              "Call this function again with the caller's name and what they need.")
+NO_TIME = ("Not booked: no day and time came through, so nothing was booked. Do not tell the caller it is booked. "
+           "Agree a day and time with them, then call this function again with it.")
+# What a save must carry before the agent may call it done. A phone number alone is not enough: it is filled in
+# from caller ID, so an empty tool call would otherwise look like a real record.
+_DETAILS = _STD - {"phone", "phone_number", "agent", "execution_message", "outcome"}
+
+
 def handle_tool(agent: str, name: str, args: dict, call: dict | None = None, created: float | None = None) -> str:
-    """Run one agent function and return the sentence its LLM gets back. Bookings are checked against the board."""
+    """Run one agent function and return the sentence its LLM gets back. A failure is always said out loud:
+    an error or an empty reply here is how a voice agent ends up telling a caller "you're booked" when nothing was."""
+    try:
+        return _run_tool(agent, name, args if isinstance(args, dict) else {}, call, created)
+    except Exception:
+        log.exception("tool %s failed for %s", name, agent)
+        return NOT_SAVED
+
+
+def _run_tool(agent: str, name: str, args: dict, call: dict | None, created: float | None) -> str:
+    """Bookings are checked against the board; everything else needs real details before it counts as saved."""
     call = call or {}
     cid = call.get("call_id") or ""
     if name == "check_availability":
@@ -135,6 +156,11 @@ def handle_tool(agent: str, name: str, args: dict, call: dict | None = None, cre
             return ("Handoff logged. This is a browser call, so it cannot be put through to a phone. Tell the caller "
                     "the on-call technician has their details and will call them back within 10 minutes.")
         return "Handoff logged. Tell the caller you're connecting them to the on-call technician now."
+    if not any(str(args.get(k) or "").strip() for k in _DETAILS):
+        return NO_DETAILS
+    if "booked" in str(args.get("outcome") or "").lower() and \
+            not any(str(args.get(k) or "").strip() for k in ("appointment", "time", "slot")):
+        return NO_TIME
     _store(agent, {**args, "_tool": name} if name else args, live=True, call_id=cid, created=created)
     return "Saved. The details are recorded in the system."
 
@@ -383,9 +409,8 @@ async def vapi_webhook(agent: str, request: Request):
                     args = json.loads(args)
                 except Exception:
                     args = {}
-            _store(agent, args, live=True)
             results.append({"toolCallId": tc.get("id"),
-                            "result": "Saved. The details are recorded in the system."})
+                            "result": handle_tool(agent, fn.get("name") or "", args, msg.get("call"))})
         return {"results": results}
 
     if msg.get("type") == "end-of-call-report" or msg.get("analysis") or msg.get("summary"):
